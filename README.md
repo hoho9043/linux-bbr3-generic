@@ -12,6 +12,8 @@ curl -fsSL https://raw.githubusercontent.com/hoho9043/linux-bbr3-generic/main/up
 
 后续运行 `bbr3-update --check` 查询，`bbr3-update` 安装。脚本跟随 main 最新成功构建，经 nightly.link 下载，按 GitHub API 提供的 SHA-256 验证。构建过期需重新运行 Actions。脚本本身更新时重跑上面的命令。
 
+如下载中转服务不可用，可在 GitHub Actions 下载 main 最近一次成功构建的原始 ZIP，将它传至服务器后运行 `bbr3-update --archive /path/to/kernel.zip`。保留原始压缩包格式，脚本仍需联网从 GitHub API 核对版本及 SHA-256。
+
 按当前硬件生成 gzip 精简镜像，禁用该镜像的休眠恢复，检查驱动和 64 MiB 解压上限。保留当前内核，按现有 GRUB 规则启动。安装后手动重启并运行 `uname -r` 确认。系统另行重建 initramfs 时可能覆盖精简镜像。
 
 ## 构建与下载
