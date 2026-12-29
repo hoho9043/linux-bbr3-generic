@@ -1,0 +1,66 @@
+name: Build BBR v3 generic x86-64
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/ivy.yml]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - name: Compile and check early boot instructions
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential python3-setuptools gawk zstd gcc-13 flex bison libelf-dev libssl-dev bc dwarves debhelper rsync cpio kmod libdw-dev
+          curl -fsSL --retry 3 https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.11.tar.xz -o source.tar.xz
+          echo "8113b22d40f3b971283e134e5c666b3ad7f3874d9c1e9bbc0356ca3ff6cfc65e  source.tar.xz" | sha256sum -c -
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/byJoey/Actions-bbr-v3/59ba3f093e7e68e4d0afeb31a41f2e9a7330f8fe/patches/bbrv3-linux-7.3.patch -o bbr.patch
+          echo "a4890a5aff60723845472d6bbb3eca518ae87a8832cf9b6e863f457e2571a1ff  bbr.patch" | sha256sum -c -
+          mkdir linux
+          tar xJf source.tar.xz -C linux --strip-components=1
+          cd linux
+          # Preserve the additional tcp_disconnect reset introduced in 7.3.11.
+          python3 - <<'PY'
+          from pathlib import Path
+          patch = Path('../bbr.patch')
+          data = patch.read_bytes()
+          anchor = b' \ttp->rcv_ooopack = 0;\n+\ttp->fast_ack_mode = 0;'
+          assert data.count(anchor) == 1
+          data = data.replace(anchor, anchor + b'\n \ttp->rcv_collapse_credit = 0;')
+          # Linux 7.3.11 resets the congestion-control state before checking ca_key.
+          context = b'+\ttcp_set_ecn_low_from_dst(sk, dst);\n+\n \tif (ca_key != TCP_CA_UNSPEC)'
+          assert data.count(context) == 1
+          data = data.replace(context, b' \ticsk->icsk_ca_initialized = 0;\n \n' + context)
+          data = data.replace(b'@@ -500,6 +500,8 @@ void tcp_ca_openreq_child', b'@@ -500,8 +500,10 @@ void tcp_ca_openreq_child')
+          patch.write_bytes(data.replace(b'@@ -3484,6 +3484,7 @@ int tcp_disconnect', b'@@ -3484,7 +3484,8 @@ int tcp_disconnect'))
+          PY
+          git apply --check ../bbr.patch
+          git apply ../bbr.patch
+          test "$(make -s kernelversion)" = 7.3.11
+          grep -E '^#define BBR_VERSION[[:space:]]+3$' net/ipv4/tcp_bbr.c
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/Naochen2799/Latest-Kernel-BBR3/df80dff3abc067231cf2176abea33793e12610d6/.config -o .config
+          scripts/config --enable GENERIC_CPU --enable TCP_CONG_BBR --disable LOCALVERSION_AUTO --set-str LOCALVERSION "-bbr3-generic" --set-str SYSTEM_TRUSTED_KEYS "" --set-str SYSTEM_REVOCATION_KEYS "" --disable DEBUG_INFO_BTF --enable DEBUG_INFO_NONE
+          export CC=gcc-13
+          export KCFLAGS="-march=x86-64 -mtune=generic -mno-bmi -mno-bmi2 -mno-avx -mno-avx2"
+          make CC=gcc-13 olddefconfig
+          grep -Fx CONFIG_TCP_CONG_BBR=y .config
+          make CC=gcc-13 -j"$(nproc)" bindeb-pkg 2>&1 | awk 'NR % 250 == 0 || /error:|Error |dpkg-|warning:|failed/ { print; fflush() }'
+          objdump -d -j .init.text vmlinux > ../init.asm
+          if grep -E '\b(shlx|shrx|sarx|bzhi|mulx|rorx|pdep|pext)\b' ../init.asm; then exit 1; fi
+          cd ..
+          mkdir packages
+          cp linux-image-*generic*.deb linux-headers-*generic*.deb packages/
+          cp linux/.config packages/build.config
+          cd packages
+          sha256sum *.deb build.config > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-7.3.11-bbr3-generic-amd64
+          path: packages/
+          if-no-files-found: error
