@@ -5,7 +5,12 @@ repo=hoho9043/linux-bbr3-generic
 api=https://api.github.com/repos/$repo
 fail() { echo "$*" >&2; exit 1; }
 [[ $EUID == 0 && $(dpkg --print-architecture) == amd64 ]] || fail "需要 Debian amd64 root"
-case ${1:-} in ''|--check) ;; *) fail "用法: bbr3-update [--check]";; esac
+archive=
+case ${1:-} in
+  ''|--check) ;;
+  --archive) archive=$(realpath -e "${2:?请指定本地 zip 文件}") ;;
+  *) fail "用法: bbr3-update [--check | --archive 文件.zip]" ;;
+esac
 for tool in curl python3 mkinitramfs lsinitramfs modprobe grub-script-check update-grub flock; do
   command -v "$tool" >/dev/null || fail "缺少 $tool"
 done
@@ -47,7 +52,11 @@ dpkg --compare-versions "${k%%-*}" gt "${running%%[-+]*}" || fail "跳过同版�
 [[ -s /boot/vmlinuz-$running && -s /boot/initrd.img-$running ]] || fail "缺少备用启动文件"
 [[ $(findmnt -no FSTYPE /) == ext4 && $(findmnt -no SOURCE /) == /dev/vd* ]] || fail "当前仅适配 VirtIO 块设备和 ext4 根分区"
 [[ $(df -Pk /boot | awk 'END{print $4}') -gt 120000 && $(df -Pk / | awk 'END{print $4}') -gt 950000 ]] || fail "空间不足"
-get "https://nightly.link/$repo/actions/artifacts/$id.zip" kernel.zip
+if [[ -n $archive ]]; then
+  cp -- "$archive" kernel.zip
+else
+  get "https://nightly.link/$repo/actions/artifacts/$id.zip" kernel.zip || fail "下载失败，请从 GitHub Actions 下载最新构建并使用 --archive 文件.zip"
+fi
 echo "$hash  kernel.zip" | sha256sum -c -
 python3 -m zipfile -e kernel.zip .
 sha256sum -c SHA256SUMS
